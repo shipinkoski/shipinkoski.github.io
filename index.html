@@ -1289,6 +1289,60 @@
   </div>
 
   <script>
+    const API_URL = "https://script.google.com/macros/s/AKfycbzgS0h52IL3Vz7eW6Y69wr8mIWF9a36FIMyiypL5GUcx85jEkA4qwyJSbYNC3MLZ646/exec";
+
+    function cloudSafeSnapshot() {
+      const clean = JSON.parse(JSON.stringify(snapshotPayload()));
+      // Google Sheets is not proper file storage. Images/PDFs stay local for now.
+      clean.properties = (clean.properties || []).map(property => ({
+        ...property,
+        photos: (property.photos || []).map(photo => ({ ...photo, dataUrl: "" })),
+        documents: (property.documents || []).map(doc => ({ ...doc, dataUrl: "" })),
+        entries: (property.entries || []).map(entry => ({
+          ...entry,
+          photos: (entry.photos || []).map(photo => ({ ...photo, dataUrl: "" })),
+          beforePhotos: (entry.beforePhotos || []).map(photo => ({ ...photo, dataUrl: "" })),
+          afterPhotos: (entry.afterPhotos || []).map(photo => ({ ...photo, dataUrl: "" })),
+          receipts: (entry.receipts || []).map(receipt => ({ ...receipt, dataUrl: "" }))
+        }))
+      }));
+      return clean;
+    }
+
+    async function saveCloudSnapshot() {
+      try {
+        await fetch(API_URL + "?t=" + Date.now(), {
+          method: "POST",
+          mode: "no-cors",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            type: "appState",
+            payload: cloudSafeSnapshot()
+          })
+        });
+        return true;
+      } catch (error) {
+        console.error("Google Sheet save failed:", error);
+        return false;
+      }
+    }
+
+    async function loadCloudSnapshot() {
+      try {
+        const response = await fetch(API_URL + "?t=" + Date.now());
+        const rows = await response.json();
+        if (!Array.isArray(rows)) return null;
+        const appRows = rows
+          .filter(row => row && row.type === "appState" && row.payload)
+          .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+        if (!appRows.length) return null;
+        return appRows[appRows.length - 1].payload;
+      } catch (error) {
+        console.error("Google Sheet load failed:", error);
+        return null;
+      }
+    }
+
     const DB_NAME = "renovahq-dashboard-db";
     const DB_VERSION = 1;
     const STORE_NAME = "state";
@@ -1666,10 +1720,13 @@
     async function save() {
       const saved = await dbSet();
       saveLocalBackup();
+      await saveCloudSnapshot();
+
       if (!saved && !state.db) {
         await render();
         return;
       }
+
       await dbSetReceiptHandle();
       await render();
     }
@@ -3011,7 +3068,8 @@
         state.db = null;
       }
 
-      const saved = await dbGet() || loadLocalBackup();
+      const cloudSaved = await loadCloudSnapshot();
+      const saved = cloudSaved || await dbGet() || loadLocalBackup();
 
       if (saved) {
         state.properties = saved.properties || [];
